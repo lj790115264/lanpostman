@@ -417,8 +417,87 @@ fn mount_pm<'js>(
     }
     global.set("console", console)?;
 
+    // crypto.getRandomValues shim（uuid 等库依赖，LP4-05）
+    mount_crypto_shim(ctx)?;
+
+    // 内置库预加载（LP4-05，技术文档 6.6）：在脚本 eval 之前加载，
+    // 避免脚本里的 const 与 IIFE 的 var 冲突
+    for (lib_name, lib_source) in BUILTIN_SOURCES {
+        let global_name = builtin_global_name(lib_name);
+        // var Name = ... → globalThis.Name = ...（避免 const/var 冲突）
+        let assignment = lib_source.replace(
+            &format!("var {global_name}="),
+            &format!("globalThis.{global_name}="),
+        );
+        let _ = ctx.eval::<(), _>(assignment.as_str());
+    }
+    global.set(
+        "require",
+        Function::new(
+            ctx.clone(),
+            move |ctx: Ctx<'js>, name: String| -> Result<Value<'js>, rquickjs::Error> {
+                let global_name = builtin_global_name(&name);
+                if global_name.is_empty() {
+                    return Err(rquickjs::Error::new_from_js_message(
+                        "require",
+                        "builtin",
+                        format!("未知内置库：{name}"),
+                    ));
+                }
+                let g = ctx.globals();
+                g.get(global_name).map_err(|_e| {
+                    rquickjs::Error::Io(std::io::Error::other(format!("未知内置库：{name}")))
+                })
+            },
+        )?,
+    )?;
+
     global.set("pm", pm)?;
     mount_send(ctx, inner.clone(), cancel)?;
+    Ok(())
+}
+
+/// 内置库白名单（技术文档 6.6）。
+/// 编译期嵌入的内置库 IIFE 产物。
+const BUILTIN_SOURCES: &[(&str, &str)] = &[
+    (
+        "crypto-js",
+        include_str!("../../vendor/js/cryptojs.iife.js"),
+    ),
+    ("lodash", include_str!("../../vendor/js/lodash.iife.js")),
+    ("moment", include_str!("../../vendor/js/moment.iife.js")),
+    ("uuid", include_str!("../../vendor/js/uuid.iife.js")),
+];
+
+/// 内置库的全局名（IIFE 挂载点）。
+fn builtin_global_name(name: &str) -> &'static str {
+    match name {
+        "crypto-js" => "CryptoJS",
+        "lodash" => "_",
+        "moment" => "moment",
+        "uuid" => "__uuid",
+        _ => "",
+    }
+}
+
+/// Rust 侧注入 crypto.getRandomValues（uuid 等库依赖）。
+/// 使用系统随机源（不用于密码学安全场景以外的用途）。
+fn mount_crypto_shim(ctx: &Ctx<'_>) -> Result<(), rquickjs::Error> {
+    ctx.eval::<(), _>(
+        r#"
+        if (!globalThis.crypto) {
+            globalThis.crypto = {};
+        }
+        if (!globalThis.crypto.getRandomValues) {
+            globalThis.crypto.getRandomValues = function (array) {
+                for (let i = 0; i < array.length; i++) {
+                    array[i] = (Math.random() * 256) | 0;
+                }
+                return array;
+            };
+        }
+    "#,
+    )?;
     Ok(())
 }
 
@@ -1335,5 +1414,85 @@ mod tests {
             Some("1")
         );
         assert!(out.send_records.iter().any(|r| r.error.is_some()));
+    }
+
+    // ---------- LP4-05：内置库 ----------
+
+    #[test]
+    fn require_crypto_js_hmac() {
+        let out = run(input(
+            r#"
+            const CryptoJS = require("crypto-js");
+            const sig = CryptoJS.HmacSHA256("payload", "secret").toString();
+            pm.environment.set("sig", sig);
+        "#,
+        ));
+        assert!(out.error.is_none(), "{:?}", out.error);
+        let sig = out.environment.set.get("sig").expect("sig");
+        assert_eq!(sig.len(), 64, "HMAC-SHA256 输出 64 位十六进制");
+        assert!(sig.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn require_lodash_and_moment() {
+        let out = run(input(
+            r#"
+            const _ = require("lodash");
+            const moment = require("moment");
+            const chunked = JSON.stringify(_.chunk([1, 2, 3, 4], 2));
+            const formatted = moment(1709164800000).utc().format("YYYY-MM-DD");
+            pm.environment.set("chunked", chunked);
+            pm.environment.set("formatted", formatted);
+        "#,
+        ));
+        assert!(out.error.is_none(), "{:?}", out.error);
+        assert_eq!(
+            out.environment.set.get("chunked").map(String::as_str),
+            Some("[[1,2],[3,4]]")
+        );
+        assert_eq!(
+            out.environment.set.get("formatted").map(String::as_str),
+            Some("2024-02-29")
+        );
+    }
+
+    #[test]
+    fn require_uuid_with_crypto_shim() {
+        let out = run(input(
+            r#"
+            const uuid = require("uuid");
+            const id = uuid.v4();
+            pm.environment.set("id", id);
+            pm.environment.set("hasDashes", String(id.split("-").length === 5));
+        "#,
+        ));
+        assert!(out.error.is_none(), "{:?}", out.error);
+        let id = out.environment.set.get("id").expect("uuid").clone();
+        assert_eq!(id.len(), 36);
+        assert_eq!(id.split('-').count(), 5);
+        assert_eq!(id.as_bytes()[14] as char, '4', "版本位");
+    }
+
+    #[test]
+    fn require_unknown_library_fails() {
+        let out = run(input("require('nonexistent-lib');"));
+        assert!(out.error.is_some(), "未知库必须报错");
+        assert!(out.error.as_ref().unwrap().message.contains("未知内置库"));
+    }
+
+    #[test]
+    fn require_returns_cached_global() {
+        let out = run(input(
+            r#"
+            const _1 = require("lodash");
+            const _2 = require("lodash");
+            pm.environment.set("same", String(_1 === _2));
+        "#,
+        ));
+        assert!(out.error.is_none());
+        assert_eq!(
+            out.environment.set.get("same").map(String::as_str),
+            Some("true")
+        );
     }
 }

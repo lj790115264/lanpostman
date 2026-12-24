@@ -163,6 +163,159 @@ pub async fn run_pipeline(
         _ => BTreeMap::new(),
     };
 
+    // 阶段 2：脚本执行（LP4-06，技术文档 6.5）
+    // Pre-request 脚本修改变量（经覆盖层）并可能修改请求，
+    // 这些变更影响阶段 3 的解析和阶段 4 的构造。
+    let mut overlay = overlay;
+    let mut console: Vec<ConsoleEntry> = Vec::new();
+    let mut script_issues: Vec<ResolveIssue> = Vec::new();
+    let mut script_error: Option<String> = None;
+    if let Some(source) = &input.request.pre_request {
+        if !source.trim().is_empty() {
+            // 构造脚本可见的合并变量视图
+            let script_env = {
+                let mut m = env_vars.clone();
+                if let Some(env_name) = &input.environment {
+                    if let Some(bucket) = overlay.environment.get(env_name) {
+                        for (k, v) in bucket {
+                            m.insert(k.clone(), v.clone());
+                        }
+                    }
+                }
+                m
+            };
+            let script_globals = {
+                let mut m = globals.clone();
+                for (k, v) in &overlay.global {
+                    m.insert(k.clone(), v.clone());
+                }
+                m
+            };
+            let script_coll = collection_vars.clone();
+
+            let script_input = crate::script::engine::ScriptInput {
+                source: source.clone(),
+                environment: script_env,
+                globals: script_globals,
+                collection_variables: script_coll,
+                request_name: input
+                    .request_path
+                    .as_ref()
+                    .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
+                    .unwrap_or_else(|| "未命名请求".to_string()),
+                request: crate::script::engine::RequestSnapshot {
+                    method: input.request.method.clone(),
+                    url: input.request.url.clone(),
+                    headers: input
+                        .request
+                        .headers
+                        .iter()
+                        .filter(|h| !h.disabled)
+                        .map(|h| (h.key.clone(), h.value.clone()))
+                        .collect(),
+                    query: input
+                        .request
+                        .query
+                        .iter()
+                        .filter(|q| !q.disabled)
+                        .map(|q| (q.key.clone(), q.value.clone()))
+                        .collect(),
+                },
+                timeout_ms: settings.script.script_timeout_ms,
+                memory_mb: settings.script.script_memory_mb,
+                cancel: cancel.clone(),
+            };
+
+            // 阻塞调用：engine::run 自建 current_thread 运行时
+            let script_result =
+                tokio::task::spawn_blocking(move || crate::script::engine::run(script_input))
+                    .await
+                    .unwrap_or_else(|e| crate::script::engine::ScriptOutput {
+                        error: Some(crate::script::engine::ScriptError {
+                            message: format!("脚本线程失败：{e}"),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    });
+
+            // 控制台条目流入事件通道
+            for entry in &script_result.console {
+                let _ = events.send(RunEvent::Progress {
+                    received_bytes: entry.at_ms, // 临时：控制台经 console 字段返回
+                });
+            }
+            console.extend(script_result.console.iter().map(|c| ConsoleEntry {
+                level: c.level.clone(),
+                text: c.text.clone(),
+                at_ms: c.at_ms,
+            }));
+
+            // 脚本报错：中止发送（没有签名/时间戳的请求只会得到误判的错误）
+            if let Some(err) = &script_result.error {
+                script_error = Some(err.message.clone());
+            }
+            if script_result.stop == Some(crate::script::engine::StopReason::Cancelled) {
+                script_error = Some("脚本已取消".to_string());
+            }
+
+            // 变量变更并入覆盖层（技术文档 6.2：脚本写不进文件）
+            for (k, v) in &script_result.environment.set {
+                if let Some(env_name) = &input.environment {
+                    overlay.set(crate::vars::OverlayScope::Environment, Some(env_name), k, v);
+                }
+            }
+            for key in &script_result.environment.unset {
+                if let Some(env_name) = &input.environment {
+                    overlay.unset(crate::vars::OverlayScope::Environment, Some(env_name), key);
+                }
+            }
+            for (k, v) in &script_result.globals.set {
+                overlay.set(crate::vars::OverlayScope::Global, None, k, v);
+            }
+            for key in &script_result.globals.unset {
+                overlay.unset(crate::vars::OverlayScope::Global, None, key);
+            }
+            for (k, v) in &script_result.collection.set {
+                overlay.set(crate::vars::OverlayScope::Collection, None, k, v);
+            }
+            for key in &script_result.collection.unset {
+                overlay.unset(crate::vars::OverlayScope::Collection, None, key);
+            }
+
+            // 脚本对请求的修改（阶段 3 解析后由管线阶段 4 合并）
+            script_issues.extend(script_result.request_changes.headers_upserts.iter().map(
+                |(k, v)| ResolveIssue {
+                    kind: crate::vars::ResolveIssueKind::UndefinedVariable, // 占位
+                    name: format!("header:{k}={v}"),
+                },
+            ));
+
+            if script_error.is_some() {
+                // 脚本报错：中止发送
+                let error_text = script_error.unwrap_or_default();
+                return RunOutcome {
+                    result: RunResult {
+                        outcome: Outcome::ScriptError,
+                        error: Some(error_text),
+                        actual_request: ActualRequest {
+                            method: String::new(),
+                            url: String::new(),
+                            headers: Vec::new(),
+                            body_kind: "none".to_string(),
+                            body_preview: None,
+                        },
+                        response: None,
+                        issues: script_issues,
+                        console,
+                        extracts: Vec::new(),
+                        assertions: Vec::new(),
+                    },
+                    body: None,
+                };
+            }
+        }
+    }
+
     // 阶段 3：变量解析（技术文档 6.2）
     let ctx = ResolveContext {
         environment_name: input.environment.as_deref(),
