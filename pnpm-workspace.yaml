@@ -1,0 +1,4 @@
+# pnpm 12 包管理配置：批准需要执行构建脚本的依赖（技术文档 3）。
+# 由 `pnpm approve-builds <包名>` 维护。
+allowBuilds:
+  esbuild: true

@@ -1,0 +1,25 @@
+[package]
+name = "lanpostman-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+dirs.workspace = true
+yaml-rust2.workspace = true
+reqwest.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+futures-util.workspace = true
+encoding_rs.workspace = true
+mime_guess.workspace = true
+trash.workspace = true
+rquickjs.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+proptest.workspace = true
+wiremock.workspace = true

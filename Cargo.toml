@@ -1,0 +1,48 @@
+[workspace]
+resolver = "2"
+members = ["crates/lanpostman-core", "crates/script-lab", "src-tauri"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+[workspace.dependencies]
+lanpostman-core = { path = "crates/lanpostman-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-appender = "0.2"
+dirs = "6"
+anyhow = "1"
+tempfile = "3"
+yaml-rust2 = "0.13"
+proptest = "1"
+
+# HTTP（技术文档 6.4）
+reqwest = { version = "0.13", features = [
+    "gzip",
+    "brotli",
+    "deflate",
+    "multipart",
+    "stream",
+    "socks",
+    "charset",
+    "http2",
+] }
+# 脚本引擎（LP4-01，技术文档 6.6）。默认只有 std：无自定义分配器，
+# set_memory_limit 生效（script-lab 有验证）。绝不启用 rust-alloc/allocator。
+rquickjs = { version = "0.15", features = ["futures"] }
+tokio = { version = "1", features = ["time", "sync", "macros", "rt-multi-thread"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+futures-util = { version = "0.3", default-features = false }
+encoding_rs = "0.8"
+mime_guess = "2"
+trash = "5"
+notify = "9"
+wiremock = "0.6"
+
+tauri = "2"
+tauri-build = "2"
+tauri-plugin-dialog = "2"

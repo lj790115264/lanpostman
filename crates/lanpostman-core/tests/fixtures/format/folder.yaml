@@ -1,0 +1,9 @@
+type: folder
+version: 1
+description: 查询类接口
+auth: { type: none }
+headers:
+  - { key: X-Section, value: query }
+order:
+  - 查询详情.yaml
+  - 查询列表.yaml

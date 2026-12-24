@@ -1,0 +1,23 @@
+# Rust
+/target/
+src-tauri/target/
+**/*.rs.bk
+
+# Node / 前端
+node_modules/
+dist/
+coverage/
+
+# Tauri 生成文件
+src-tauri/gen/schemas/
+
+# 日志与临时文件
+*.log
+.lanpostman-*
+*.tmp
+
+# 编辑器与操作系统
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

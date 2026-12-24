@@ -1,0 +1,5 @@
+type: environment
+version: 1
+variables:
+  baseUrl: https://api.dev.example.com
+  token: abc

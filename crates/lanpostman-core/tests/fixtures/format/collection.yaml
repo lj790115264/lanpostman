@@ -1,0 +1,14 @@
+type: collection
+version: 1
+description: 订单服务的接口集合。
+variables:
+  baseUrl: https://api.example.com
+auth: { type: bearer, bearer: { token: '{{token}}' } }
+headers:
+  - { key: X-Tenant, value: demo }
+preRequest: console.log('collection level');
+tests: pm.test("c", () => {});
+order:
+  - 创建订单.yaml
+  - 查询
+postman: { id: 8a4c6f2e-1d2e-3f4a-9b8c-5d6e7f8a9b0c, schema: https://schema.getpostman.com/json/collection/v2.1.0/collection.json }

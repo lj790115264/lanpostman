@@ -1,0 +1,32 @@
+type: request
+version: 1
+method: POST
+url: '{{baseUrl}}/users'
+query:
+  - { key: expand, value: profile }
+  - { key: draft, value: '1', disabled: true, description: 测试环境才加 }
+headers:
+  - { key: X-Request-Id, value: '{{$randomUUID}}' }
+auth: { type: bearer, bearer: { token: '{{token}}' } }
+body:
+  mode: raw
+  raw:
+    language: json
+    text: |-
+      {
+        "name": "tom"
+      }
+preRequest: |-
+  const CryptoJS = require("crypto-js");
+  pm.environment.set("sig", "x");
+tests: pm.test("ok", () => {});
+extract:
+  - { jsonPath: $.id, variable: userId, scope: environment }
+assert:
+  - { target: status, op: eq, value: '200' }
+  - { target: body, op: eq, value: tom, jsonPath: $.name }
+  - { target: time, op: lt, value: '500' }
+description: |-
+  创建一个用户。
+  第二行。
+settings: { timeout: 5000, followRedirects: false, sslVerify: false }
