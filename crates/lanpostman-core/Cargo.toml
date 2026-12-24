@@ -18,6 +18,7 @@ encoding_rs.workspace = true
 mime_guess.workspace = true
 trash.workspace = true
 rquickjs.workspace = true
+jsonpath-rust.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

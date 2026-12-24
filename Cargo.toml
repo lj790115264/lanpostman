@@ -34,6 +34,7 @@ reqwest = { version = "0.13", features = [
 # 脚本引擎（LP4-01，技术文档 6.6）。默认只有 std：无自定义分配器，
 # set_memory_limit 生效（script-lab 有验证）。绝不启用 rust-alloc/allocator。
 rquickjs = { version = "0.15", features = ["futures"] }
+jsonpath-rust = "1"
 tokio = { version = "1", features = ["time", "sync", "macros", "rt-multi-thread"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 futures-util = { version = "0.3", default-features = false }

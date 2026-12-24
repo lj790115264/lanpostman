@@ -163,6 +163,10 @@ pub async fn run_pipeline(
         _ => BTreeMap::new(),
     };
 
+    // 保存原始请求的提取/断言规则（input 在阶段 2 被部分消耗）
+    let extract_rules = input.request.extract.clone();
+    let assert_rules = input.request.assert.clone();
+
     // 阶段 2：脚本执行（LP4-06，技术文档 6.5）
     // Pre-request 脚本修改变量（经覆盖层）并可能修改请求，
     // 这些变更影响阶段 3 的解析和阶段 4 的构造。
@@ -483,6 +487,88 @@ pub async fn run_pipeline(
         SendKind::Ok => {
             let data = outcome.response.expect("Ok 必有响应");
             let body = data.body.clone();
+
+            // 阶段 6：提取规则（LP4-08，技术文档 6.7）
+            let extracts: Vec<ExtractOutcome> = {
+                let body_json: Option<serde_json::Value> = if data.is_binary {
+                    None
+                } else {
+                    data.text
+                        .as_deref()
+                        .and_then(|t| serde_json::from_str(t).ok())
+                };
+                let results = crate::rules::run_extract(&extract_rules, body_json.as_ref());
+                results
+                    .into_iter()
+                    .map(|(outcome, (scope, key, value))| {
+                        // 提取成功的值写入覆盖层（技术文档 6.7）
+                        if outcome.ok {
+                            // overlay 已在上面 stage 2 被更新，这里追加提取结果
+                            // scope 映射
+                            match scope {
+                                crate::model::ExtractScope::Environment => {
+                                    if let Some(env_name) = &input.environment {
+                                        overlay.set(
+                                            crate::vars::OverlayScope::Environment,
+                                            Some(env_name),
+                                            &key,
+                                            &value,
+                                        );
+                                    }
+                                }
+                                crate::model::ExtractScope::Collection => {
+                                    overlay.set(
+                                        crate::vars::OverlayScope::Collection,
+                                        None,
+                                        &key,
+                                        &value,
+                                    );
+                                }
+                                crate::model::ExtractScope::Global => {
+                                    overlay.set(
+                                        crate::vars::OverlayScope::Global,
+                                        None,
+                                        &key,
+                                        &value,
+                                    );
+                                }
+                            }
+                        }
+                        ExtractOutcome {
+                            variable: outcome.variable,
+                            ok: outcome.ok,
+                            error: outcome.error,
+                        }
+                    })
+                    .collect()
+            };
+
+            // 阶段 7：断言规则（LP4-08，技术文档 6.7）
+            let body_json: Option<serde_json::Value> = if data.is_binary {
+                None
+            } else {
+                data.text
+                    .as_deref()
+                    .and_then(|t| serde_json::from_str(t).ok())
+            };
+            let assert_ctx = crate::rules::AssertContext {
+                status: data.status,
+                headers: &data.headers,
+                body_json: body_json.as_ref(),
+                body_text: data.text.as_deref(),
+                time_ms: data.total_ms,
+            };
+            let assertions: Vec<AssertOutcome> =
+                crate::rules::run_assert(&assert_rules, &assert_ctx)
+                    .into_iter()
+                    .map(|r| AssertOutcome {
+                        name: r.name,
+                        ok: r.ok,
+                        actual: r.actual,
+                        message: r.message,
+                    })
+                    .collect();
+
             let summary = ResponseSummary {
                 status: data.status,
                 reason: data.reason,
@@ -505,8 +591,8 @@ pub async fn run_pipeline(
                     response: Some(summary),
                     issues,
                     console,
-                    extracts: Vec::new(),
-                    assertions: Vec::new(),
+                    extracts,
+                    assertions,
                 },
                 body: Some(body),
             }
