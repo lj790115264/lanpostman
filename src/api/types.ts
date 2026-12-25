@@ -288,15 +288,29 @@ export interface ResponseSummary {
   isBinary: boolean
 }
 
+export interface ConsoleEntry {
+  level: string
+  text: string
+  atMs: number
+}
+
+/** 脚本写入的变量（LP4-09）。value 缺失表示脚本删除了该变量。 */
+export interface VarWrite {
+  scope: 'environment' | 'collection' | 'global'
+  key: string
+  value?: string
+}
+
 export interface RunResult {
   outcome: RunOutcomeKind
   error?: string
   actualRequest: ActualRequest
   response?: ResponseSummary
   issues: { kind: string; name: string }[]
-  console: { level: string; text: string; atMs: number }[]
+  console: ConsoleEntry[]
   extracts: { variable: string; ok: boolean; error?: string }[]
   assertions: { name?: string; ok: boolean; actual?: string; message?: string }[]
+  varWrites?: VarWrite[]
 }
 
 export interface RunDoneEvent {
@@ -309,6 +323,17 @@ export interface RunProgressEvent {
   kind: 'progress'
   receivedBytes: number
 }
+
+/** 控制台实时条目（LP4-09，技术文档 7.3 `run://event` kind=console）。 */
+export interface RunConsoleEvent {
+  runId: number
+  kind: 'console'
+  level: string
+  text: string
+  atMs: number
+}
+
+export type RunStreamEvent = RunProgressEvent | RunConsoleEvent
 
 // ---------- 历史（LP2-19） ----------
 
@@ -335,6 +360,62 @@ export interface HistoryEntry {
 export interface CurlImport {
   doc: RequestDoc
   issues: ParseIssue[]
+}
+
+// ---------- 导入与导出（LP5-02/04/05/07） ----------
+
+export type ImportLevel = 'info' | 'warning' | 'error'
+
+export interface ImportIssue {
+  code: string
+  path: string
+  message: string
+  level: ImportLevel
+}
+
+export interface PlanFile {
+  path: string
+  kind: 'collection' | 'folder' | 'request'
+  renamedFrom?: string
+  content: string
+}
+
+export interface ImportPlan {
+  targetDir: string
+  collectionName: string
+  files: PlanFile[]
+  issues: ImportIssue[]
+}
+
+export interface WrittenFile {
+  path: string
+  renamedFrom?: string
+}
+
+export interface ImportReport {
+  written: WrittenFile[]
+  issues: ImportIssue[]
+}
+
+export interface ImportEnvResult {
+  path: string
+  name: string
+  issues: ImportIssue[]
+}
+
+/** 脚本静态分析结果（LP5-03）。 */
+export interface ScriptIssue {
+  code: string
+  level: ImportLevel
+  line: number
+  column: number
+  snippet: string
+  message: string
+}
+
+/** 祖先链上的脚本（LP5-06）。 */
+export interface EffectiveScripts {
+  preRequests: { dir: string; name: string; source: string }[]
 }
 
 // ---------- 设置（LP2-21，技术文档 6.12） ----------

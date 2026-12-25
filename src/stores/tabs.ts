@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import * as api from '../api/commands'
+import { normalizeMetaDoc, normalizeRequestDoc } from '../api/normalize'
 import type {
   CollectionMetaDoc,
   DocumentData,
@@ -91,7 +92,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
     try {
       const read = await api.readDocument(path)
       if (!api.isRequestDoc(read.data)) return
-      const doc: RequestDoc = read.data
+      const doc: RequestDoc = normalizeRequestDoc(read.data)
       const { mtime, issues } = read
       const title = path.split(/[\\/]/).pop()?.replace(/\.yaml$/, '') ?? path
       const id = `tab-${path}`
@@ -146,10 +147,11 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
     const metaFile = `${dirPath}${dirPath.includes('\\') ? '\\' : '/'}_collection.yaml`
     try {
       const read = await api.readDocument(metaFile)
-      const doc: MetaDoc =
+      const doc: MetaDoc = normalizeMetaDoc(
         read.data.kind === 'collection'
           ? (read.data as unknown as CollectionMetaDoc)
-          : (read.data as unknown as FolderMetaDoc)
+          : (read.data as unknown as FolderMetaDoc),
+      )
       const metaKind = read.data.kind === 'collection' ? 'collection' : 'folder'
       const title = dirPath.split(/[\\/]/).pop() ?? dirPath
       const id = `dir-${dirPath}`
@@ -242,7 +244,16 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
     set((s) => ({
       tabs: [
         ...s.tabs,
-        { kind: 'request', id, title, doc, dirty: true, issues: [], conflict: false, error },
+        {
+          kind: 'request',
+          id,
+          title,
+          doc: normalizeRequestDoc(doc),
+          dirty: true,
+          issues: [],
+          conflict: false,
+          error,
+        },
       ],
       activeId: id,
     }))
@@ -377,7 +388,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
         .readDocument(path)
         .then((read) => {
           if (!api.isRequestDoc(read.data)) return
-          const doc: RequestDoc = read.data
+          const doc: RequestDoc = normalizeRequestDoc(read.data)
           set((s) => ({
             tabs: s.tabs.map((t) =>
               t.path === path && t.kind === 'request'

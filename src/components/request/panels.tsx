@@ -1,9 +1,11 @@
+import { useState } from 'react'
+import * as api from '../../api/commands'
 import type { Auth, Body, KeyValueRow, RequestDoc, RawLanguage } from '../../api/types'
 import KeyValueTable from './KeyValueTable'
 
 const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']
 
-/** 方法与 URL 栏（LP2-11）+ 发送/取消（LP2-15）。 */
+/** 方法与 URL 栏（LP2-11）+ 发送/取消（LP2-15）+ cURL 导出（LP5-07）。 */
 export function MethodUrlBar(props: {
   doc: RequestDoc
   running: boolean
@@ -12,6 +14,18 @@ export function MethodUrlBar(props: {
   onCancel: () => void
 }) {
   const { doc, running, onChange, onSend, onCancel } = props
+  const [copied, setCopied] = useState(false)
+
+  const exportCurl = async () => {
+    try {
+      const cmd = await api.exportCurl(doc)
+      await navigator.clipboard.writeText(cmd)
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1500)
+    } catch {
+      // 导出失败静默（按钮反馈不会出现）
+    }
+  }
 
   return (
     <div className="flex items-center gap-2 border-b border-neutral-200 px-3 py-2">
@@ -55,6 +69,16 @@ export function MethodUrlBar(props: {
           onClick={onSend}
         >
           发送
+        </button>
+      )}
+      {/* LP5-07：导出 cURL（复制到剪贴板） */}
+      {!running && (
+        <button
+          className="rounded border border-neutral-300 px-2 py-1.5 text-xs text-neutral-500 hover:bg-neutral-100"
+          title={copied ? '已复制到剪贴板' : '导出为 cURL 命令（复制到剪贴板）'}
+          onClick={() => void exportCurl()}
+        >
+          {copied ? '已复制' : '</>'}
         </button>
       )}
     </div>

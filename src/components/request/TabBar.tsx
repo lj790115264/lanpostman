@@ -21,6 +21,17 @@ export default function TabBar() {
             <span className="max-w-48 truncate">{t.title}</span>
             {t.dirty && <span className="text-blue-500" title="未保存">●</span>}
             {t.conflict && <span className="text-amber-500" title="文件已被外部修改">⚠</span>}
+            {/* LP5-05：未执行脚本的角标（集合/请求上的 Tests 保留原文） */}
+            {t.kind === 'request' && t.doc.tests?.trim() && (
+              <span className="text-amber-500" title="有 Tests 脚本未执行">
+                T
+              </span>
+            )}
+            {t.kind === 'request' && t.error && (
+              <span className="text-red-500" title={t.error}>
+                !
+              </span>
+            )}
             <button
               className="rounded px-0.5 text-neutral-400 opacity-0 hover:bg-neutral-200 group-hover:opacity-100"
               title="关闭"

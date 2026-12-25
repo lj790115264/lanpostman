@@ -4,6 +4,14 @@ import type { IpcError } from './types'
 
 export type { IpcError }
 
+/** 是否在 Tauri 运行时里（浏览器直接打开 dist/1420 端口时为 false）。 */
+export function isTauri(): boolean {
+  return (
+    typeof (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ !==
+    'undefined'
+  )
+}
+
 function isIpcError(value: unknown): value is IpcError {
   return typeof value === 'object' && value !== null && 'code' in value && 'message' in value
 }

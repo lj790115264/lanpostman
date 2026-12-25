@@ -10,11 +10,16 @@ import type {
   DocumentData,
   DocumentRead,
   EffectiveAuthView,
+  EffectiveScripts,
   EffectiveVariables,
   FolderMetaDoc,
   HistoryEntry,
+  ImportEnvResult,
+  ImportPlan,
+  ImportReport,
   RequestDoc,
   RunInput,
+  ScriptIssue,
   Settings,
   WorkspaceSnapshot,
   WorkspaceUi,
@@ -134,6 +139,29 @@ export const clearHistory = () => invoke<number>('clear_history')
 // ---------- 导入（LP2-20） ----------
 
 export const parseCurl = (text: string) => invoke<CurlImport>('parse_curl', { text })
+
+// ---------- 导入与导出（LP5-02/04/05/07） ----------
+
+export const importPreview = (workspaceRoot: string, json: string) =>
+  invoke<ImportPlan>('import_preview', { workspaceRoot, json })
+
+export const importCommit = (plan: ImportPlan) => invoke<ImportReport>('import_commit', { plan })
+
+export const importPostmanEnvironment = (workspaceRoot: string, json: string) =>
+  invoke<ImportEnvResult>('import_postman_environment', { workspaceRoot, json })
+
+export const exportPostmanEnvironment = (path: string) =>
+  invoke<string>('export_postman_environment', { path })
+
+export const exportCurl = (doc: RequestDoc) => invoke<string>('export_curl', { doc })
+
+export const analyzeScript = (source: string) => invoke<ScriptIssue[]>('analyze_script', { source })
+
+export const getEffectiveScripts = (workspaceRoot: string, requestPath: string) =>
+  invoke<EffectiveScripts>('get_effective_scripts', { workspaceRoot, requestPath })
+
+export const saveTextFile = (path: string, content: string) =>
+  invoke<void>('save_text_file', { path, content })
 
 // ---------- 设置（LP2-21） ----------
 

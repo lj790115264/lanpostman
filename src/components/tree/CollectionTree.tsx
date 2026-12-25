@@ -9,6 +9,7 @@ import {
 } from '@dnd-kit/core'
 import { SortableContext, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable'
 import * as api from '../../api/commands'
+import { isTauri } from '../../api/client'
 import type { CollectionNode, IpcError, TreeNode } from '../../api/types'
 import Prompt from '../common/Prompt'
 import { useTabsStore } from '../../stores/tabs'
@@ -153,12 +154,18 @@ export default function CollectionTree() {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3 p-4 text-center text-sm text-neutral-500">
         <div>未打开工作区</div>
-        <button
-          className="rounded bg-blue-600 px-3 py-1.5 text-white hover:bg-blue-700"
-          onClick={() => void openWithDialog()}
-        >
-          打开目录
-        </button>
+        {isTauri() ? (
+          <button
+            className="rounded bg-blue-600 px-3 py-1.5 text-white hover:bg-blue-700"
+            onClick={() => void openWithDialog()}
+          >
+            打开目录
+          </button>
+        ) : (
+          <div className="rounded bg-amber-50 px-3 py-2 text-xs text-amber-700">
+            浏览器预览模式没有后端，请用桌面应用打开工作区
+          </div>
+        )}
         <RecentList />
       </div>
     )
@@ -186,8 +193,9 @@ export default function CollectionTree() {
               + 集合
             </button>
             <button
-              className="rounded px-1.5 py-0.5 text-xs hover:bg-neutral-200"
+              className="rounded px-1.5 py-0.5 text-xs hover:bg-neutral-200 disabled:opacity-40 disabled:hover:bg-transparent"
               title="切换工作区"
+              disabled={!isTauri()}
               onClick={() => void openWithDialog()}
             >
               打开

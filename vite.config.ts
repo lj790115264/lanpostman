@@ -15,6 +15,10 @@ export default defineConfig({
   server: {
     port: 1420,
     strictPort: true,
+    // Tauri dev 模式下 cargo 会写 target/，Vite 文件监听不得碰它（EBUSY on DLL）
+    watch: {
+      ignored: ['**/target/**'],
+    },
   },
   envPrefix: ['VITE_', 'TAURI_ENV_'],
   build: {

@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import * as api from '../api/commands'
-import type { RunResult, RunInput } from '../api/types'
+import type { ConsoleEntry, RunResult, RunInput, VarWrite } from '../api/types'
 
 export interface RunState {
   running: boolean
@@ -11,6 +11,10 @@ export interface RunState {
   /** 解码后的响应体文本（非二进制时）。 */
   bodyText?: string
   receivedBytes: number
+  /** 脚本控制台（LP4-09）：执行期间由 run://event 实时填充。 */
+  console: ConsoleEntry[]
+  /** 脚本写入的变量（LP4-09）。 */
+  varWrites?: VarWrite[]
 }
 
 interface RunStore {
@@ -20,7 +24,9 @@ interface RunStore {
   send: (tabId: string, input: RunInput) => Promise<void>
   cancel: (tabId: string) => void
   onProgress: (runId: number, receivedBytes: number) => void
+  onConsole: (runId: number, entry: ConsoleEntry) => void
   onDone: (runId: number, result: RunResult) => Promise<void>
+  clearConsole: (tabId: string) => void
   clear: (tabId: string) => void
 }
 
@@ -38,7 +44,7 @@ export const useRunStore = create<RunStore>()((set, get) => ({
     set((s) => ({
       runs: {
         ...s.runs,
-        [tabId]: { running: true, runId, receivedBytes: 0 },
+        [tabId]: { running: true, runId, receivedBytes: 0, console: [] },
       },
     }))
   },
@@ -57,6 +63,18 @@ export const useRunStore = create<RunStore>()((set, get) => ({
       const run = s.runs[tabId]
       if (!run || run.runId !== runId) return s
       return { runs: { ...s.runs, [tabId]: { ...run, receivedBytes } } }
+    })
+  },
+
+  // 实时控制台（LP4-09）：事件到达即追加；done 后用结果里的全量清单覆盖
+  onConsole: (runId, entry) => {
+    const tabId = runToTab.get(runId)
+    if (!tabId) return
+    set((s) => {
+      const run = s.runs[tabId]
+      if (!run || run.runId !== runId) return s
+      const console = [...run.console, entry].slice(-1000)
+      return { runs: { ...s.runs, [tabId]: { ...run, console } } }
     })
   },
 
@@ -88,9 +106,26 @@ export const useRunStore = create<RunStore>()((set, get) => ({
       return {
         runs: {
           ...s.runs,
-          [tabId]: { running: false, runId, result, body, bodyText, receivedBytes: result.response?.bodyBytes ?? 0 },
+          [tabId]: {
+            running: false,
+            runId,
+            result,
+            body,
+            bodyText,
+            receivedBytes: result.response?.bodyBytes ?? 0,
+            console: result.console,
+            varWrites: result.varWrites,
+          },
         },
       }
+    })
+  },
+
+  clearConsole: (tabId) => {
+    set((s) => {
+      const run = s.runs[tabId]
+      if (!run) return s
+      return { runs: { ...s.runs, [tabId]: { ...run, console: [] } } }
     })
   },
 

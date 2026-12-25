@@ -1,0 +1,250 @@
+{
+  "info": {
+    "_postman_id": "7e2f4a1c-9d33-4b7e-a1c5-8f2e6d9c0b41",
+    "name": "订单中心 (Production)",
+    "description": {
+      "content": "<h2>订单中心对外接口</h2>\n<p>生产环境集合。包含<b>认证</b>、下单、退款三组接口。</p>\n<pre>请勿在生产环境随意调试</pre>",
+      "type": "text/html"
+    },
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "_exporter_id": "31896402"
+  },
+  "auth": {
+    "type": "oauth2",
+    "oauth2": [
+      { "key": "addTokenTo", "value": "header" },
+      { "key": "tokenName", "value": "authorization" }
+    ]
+  },
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// 生产集合统一打时间戳",
+          "pm.globals.set('sentAt', new Date().toISOString());",
+          "const crypto = require('crypto-js');",
+          "const sign = crypto.HmacSHA256(pm.globals.get('sentAt'), 'prod-secret').toString();",
+          "pm.globals.set('sign', sign);"
+        ]
+      }
+    },
+    {
+      "listen": "test",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "pm.test('状态码 2xx', () => pm.response.to.have.status(200));",
+          "pm.test('返回 json', () => pm.expect(pm.response.headers.get('Content-Type')).to.include('json'));"
+        ]
+      }
+    }
+  ],
+  "variable": [
+    { "key": "host", "value": "https://api.example-mall.cn" },
+    { "key": "apiVer", "value": "v2" },
+    { "key": "debug", "value": "true", "type": "boolean", "disabled": true },
+    { "key": "orderId", "value": "1003916269797297722" }
+  ],
+  "item": [
+    {
+      "name": "🔐 认证",
+      "description": "登录与令牌刷新。生产网关要求从响应头取 X-Request-Id 保存。",
+      "item": [
+        {
+          "name": "登录获取 token",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": { "type": "text/javascript", "exec": ["pm.variables.set('ts', Date.now());"] }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const data = pm.response.json();",
+                  "pm.environment.set('accessToken', data.access_token);",
+                  "pm.test('有 token', () => pm.expect(data.access_token).to.be.a('string'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Sign", "value": "{{sign}}", "description": "集合级脚本生成的签名" }
+            ],
+            "body": {
+              "mode": "urlencoded",
+              "urlencoded": [
+                { "key": "grant_type", "value": "password", "type": "text" },
+                { "key": "username", "value": "{{username}}", "type": "text" },
+                { "key": "password", "value": "{{password}}", "type": "text" },
+                { "key": "remember", "value": "true", "type": "text", "disabled": true }
+              ]
+            },
+            "url": {
+              "raw": "{{host}}/{{apiVer}}/oauth/token",
+              "host": ["{{host}}"],
+              "path": ["{{apiVer}}", "oauth", "token"],
+              "query": [
+                { "key": "utm", "value": "postman", "description": "推广参数，通常禁用", "disabled": true }
+              ]
+            },
+            "description": "OAuth2 密码模式。用户名密码放环境变量。"
+          },
+          "response": [
+            {
+              "name": "成功示例",
+              "originalRequest": { "method": "POST", "url": { "raw": "{{host}}/oauth/token" } },
+              "status": "OK",
+              "code": 200,
+              "body": "{\"access_token\": \"e.h.i\", \"expires_in\": 7200}"
+            }
+          ]
+        },
+        {
+          "name": "刷新 token",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/x-www-form-urlencoded" }],
+            "body": {
+              "mode": "urlencoded",
+              "urlencoded": [{ "key": "grant_type", "value": "refresh_token" }]
+            },
+            "url": "{{host}}/{{apiVer}}/oauth/token"
+          }
+        }
+      ]
+    },
+    {
+      "name": "📦 订单",
+      "item": [
+        {
+          "name": "订单列表",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+              { "key": "X-Request-Id", "value": "{{$guid}}" }
+            ],
+            "url": {
+              "raw": "{{host}}/{{apiVer}}/orders?page=1&size=20&status=paid",
+              "host": ["{{host}}"],
+              "path": ["{{apiVer}}", "orders"],
+              "query": [
+                { "key": "page", "value": "1" },
+                { "key": "size", "value": "20" },
+                { "key": "status", "value": "paid" },
+                { "key": "keyword", "value": "", "description": "按单号搜索" }
+              ]
+            }
+          }
+        },
+        {
+          "name": "创建订单",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"skuId\": \"SKU-8821\",\n  \"quantity\": 2,\n  \"amount\": 12800,\n  \"remark\": \"到付\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{host}}/{{apiVer}}/orders"
+          }
+        },
+        {
+          "name": "GraphQL 订单统计",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "body": {
+              "mode": "graphql",
+              "graphql": {
+                "query": "query { orderStats(window: \"7d\") { total revenue } }",
+                "variables": "{\"window\": \"7d\"}"
+              }
+            },
+            "url": "{{host}}/{{apiVer}}/graphql"
+          }
+        },
+        {
+          "name": "导出对账单 (WebSocket 推送)",
+          "request": {
+            "method": "WS",
+            "url": { "raw": "wss://ws.example-mall.cn/reconcile", "host": ["ws", "example-mall", "cn"], "path": ["reconcile"] }
+          }
+        }
+      ]
+    },
+    {
+      "name": "💰 退款",
+      "auth": { "type": "basic", "basic": [{ "key": "username", "value": "refund-bot" }, { "key": "password", "value": "{{refundPassword}}" }] },
+      "item": [
+        {
+          "name": "提交退款",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"ids\": [{{orderId}}]}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{host}}/{{apiVer}}/refund/commitment/audit",
+            "description": "大整数 id 用 JSON 文本传，避免精度丢失。"
+          }
+        },
+        {
+          "name": "上传退款凭证",
+          "request": {
+            "method": "POST",
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                { "key": "orderId", "value": "{{orderId}}", "type": "text" },
+                { "key": "voucher", "type": "file", "src": "C:\\Users\\ops\\Pictures\\receipt.png" },
+                { "key": "note", "value": "扫描件", "type": "text" }
+              ]
+            },
+            "url": "{{host}}/{{apiVer}}/refund/voucher"
+          }
+        },
+        {
+          "name": "Hawk 签名的内部接口",
+          "request": {
+            "method": "GET",
+            "auth": {
+              "type": "hawk",
+              "hawk": [
+                { "key": "authId", "value": "internal-hawk-1" },
+                { "key": "algorithm", "value": "sha256" }
+              ]
+            },
+            "url": "{{host}}/{{apiVer}}/internal/check"
+          }
+        }
+      ]
+    },
+    {
+      "name": "临时草稿（勿动）*",
+      "item": [
+        {
+          "name": "调试:大响应",
+          "request": {
+            "method": "GET",
+            "url": "{{host}}/{{apiVer}}/orders/all?debug=true"
+          }
+        }
+      ]
+    }
+  ],
+  "protocolProfileBehavior": { "disableBodyPruning": true }
+}

@@ -1,16 +1,16 @@
 import { useEffect, useState } from 'react'
-import { listen } from './api/client'
+import { listen, isTauri } from './api/client'
 import * as api from './api/commands'
 import type {
   AppReadyEvent,
   RunDoneEvent,
-  RunProgressEvent,
+  RunStreamEvent,
   WorkspaceChangedEvent,
 } from './api/types'
 import EnvBar from './components/env/EnvBar'
 import EnvManager from './components/env/EnvManager'
 import HistoryPanel from './components/history/HistoryPanel'
-import CurlDialog from './components/import/CurlDialog'
+import ImportDialog from './components/import/ImportDialog'
 import Modal from './components/common/Modal'
 import MetaEditor from './components/request/MetaEditor'
 import { MethodUrlBar } from './components/request/panels'
@@ -23,7 +23,7 @@ import { useRunStore } from './stores/run'
 import { useTabsStore } from './stores/tabs'
 import { useWorkspaceStore } from './stores/workspace'
 
-type DialogKind = 'history' | 'curl' | 'settings' | 'envManager' | 'saveAs' | null
+type DialogKind = 'history' | 'import' | 'settings' | 'envManager' | 'saveAs' | null
 
 export default function App() {
   const snapshot = useWorkspaceStore((s) => s.snapshot)
@@ -59,8 +59,14 @@ export default function App() {
   // 全局事件（技术文档 7.3）
   useEffect(() => {
     const unListens: Promise<() => void>[] = [
-      listen<RunProgressEvent>('run://event', (e) => {
-        useRunStore.getState().onProgress(e.runId, e.receivedBytes)
+      listen<RunStreamEvent>('run://event', (e) => {
+        if (e.kind === 'console') {
+          useRunStore
+            .getState()
+            .onConsole(e.runId, { level: e.level, text: e.text, atMs: e.atMs })
+        } else {
+          useRunStore.getState().onProgress(e.runId, e.receivedBytes)
+        }
       }),
       listen<RunDoneEvent>('run://done', (e) => {
         void useRunStore.getState().onDone(e.runId, e.result)
@@ -146,8 +152,12 @@ export default function App() {
           <button className={topButton} title="发送历史" onClick={() => setDialog('history')}>
             历史
           </button>
-          <button className={topButton} title="从 cURL 命令导入" onClick={() => setDialog('curl')}>
-            导入 cURL
+          <button
+            className={topButton}
+            title="导入 Postman 集合 / 环境 / cURL"
+            onClick={() => setDialog('import')}
+          >
+            导入
           </button>
           <button className={topButton} title="管理环境" onClick={() => setDialog('envManager')}>
             环境
@@ -198,14 +208,19 @@ export default function App() {
           ) : (
             <div className="flex flex-1 flex-col items-center justify-center gap-3 text-sm text-neutral-400">
               {snapshot ? '从左侧打开一个请求，或点 + 新建' : '先在左侧打开一个工作区目录'}
-              {snapshot === null && (
-                <button
-                  className="rounded bg-blue-600 px-4 py-1.5 text-white hover:bg-blue-700"
-                  onClick={() => void useWorkspaceStore.getState().openWithDialog()}
-                >
-                  打开工作区
-                </button>
-              )}
+              {snapshot === null &&
+                (isTauri() ? (
+                  <button
+                    className="rounded bg-blue-600 px-4 py-1.5 text-white hover:bg-blue-700"
+                    onClick={() => void useWorkspaceStore.getState().openWithDialog()}
+                  >
+                    打开工作区
+                  </button>
+                ) : (
+                  <div className="rounded bg-amber-50 px-4 py-2 text-xs text-amber-700">
+                    浏览器预览模式没有后端，请用桌面应用操作
+                  </div>
+                ))}
             </div>
           )}
         </main>
@@ -221,7 +236,7 @@ export default function App() {
 
       {/* 对话框 */}
       {dialog === 'history' && <HistoryPanel onClose={() => setDialog(null)} />}
-      {dialog === 'curl' && <CurlDialog onClose={() => setDialog(null)} />}
+      {dialog === 'import' && <ImportDialog onClose={() => setDialog(null)} />}
       {dialog === 'envManager' && <EnvManager onClose={() => setDialog(null)} />}
       {dialog === 'settings' && <SettingsDialog onClose={() => setDialog(null)} />}
       {dialog === 'saveAs' && activeTab && (

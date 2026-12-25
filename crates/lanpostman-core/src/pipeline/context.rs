@@ -16,6 +16,10 @@ pub struct AncestorMeta {
     pub auth: Option<Auth>,
     pub headers: Vec<KeyValueRow>,
     pub variables: std::collections::BTreeMap<String, String>,
+    /// 集合/文件夹上的 Pre-request 脚本原文（LP5-06：v1 不执行，提示用）。
+    pub pre_request: Option<String>,
+    /// 集合/文件夹上的 Tests 脚本原文（仅保留）。
+    pub tests: Option<String>,
 }
 
 /// 从请求路径向上收集祖先链，直到集合根（含）或工作区根（不含）。
@@ -63,18 +67,34 @@ fn read_meta(dir: &Path) -> Option<AncestorMeta> {
         }
     };
     let parsed = if is_collection {
-        parse::parse_collection(&text, Some("_collection.yaml"))
-            .map(|p| (p.doc.auth, p.doc.headers, p.doc.variables))
+        parse::parse_collection(&text, Some("_collection.yaml")).map(|p| {
+            (
+                p.doc.auth,
+                p.doc.headers,
+                p.doc.variables,
+                p.doc.pre_request,
+                p.doc.tests,
+            )
+        })
     } else {
-        parse::parse_folder(&text, Some("_folder.yaml"))
-            .map(|p| (p.doc.auth, p.doc.headers, std::collections::BTreeMap::new()))
+        parse::parse_folder(&text, Some("_folder.yaml")).map(|p| {
+            (
+                p.doc.auth,
+                p.doc.headers,
+                std::collections::BTreeMap::new(),
+                p.doc.pre_request,
+                p.doc.tests,
+            )
+        })
     };
     match parsed {
-        Ok((auth, headers, variables)) => Some(AncestorMeta {
+        Ok((auth, headers, variables, pre_request, tests)) => Some(AncestorMeta {
             dir: dir.to_path_buf(),
             auth,
             headers,
             variables,
+            pre_request,
+            tests,
         }),
         Err(e) => {
             warn!(meta = %meta_path.display(), error = %e, "祖先元数据解析失败，该层忽略");

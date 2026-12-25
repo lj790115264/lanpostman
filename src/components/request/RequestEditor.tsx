@@ -2,18 +2,33 @@ import { useEffect, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import * as api from '../../api/commands'
-import type { EffectiveAuthView, RequestDoc } from '../../api/types'
+import { useWorkspaceStore } from '../../stores/workspace'
+import type { EffectiveAuthView, EffectiveScripts, RequestDoc } from '../../api/types'
 import { useTabsStore, type RequestTab } from '../../stores/tabs'
+import CodeEditor from '../common/CodeEditor'
 import KeyValueTable from './KeyValueTable'
 import { AuthPanel, BodyPanel } from './panels'
+import { AssertPanel, ExtractPanel } from './RulesPanels'
 
-type PanelKey = 'params' | 'headers' | 'body' | 'auth' | 'settings' | 'description'
+type PanelKey =
+  | 'params'
+  | 'headers'
+  | 'body'
+  | 'auth'
+  | 'script'
+  | 'extract'
+  | 'assert'
+  | 'settings'
+  | 'description'
 
 const PANELS: { key: PanelKey; label: string }[] = [
   { key: 'params', label: '参数' },
   { key: 'headers', label: '请求头' },
   { key: 'body', label: '请求体' },
   { key: 'auth', label: '认证' },
+  { key: 'script', label: '脚本' },
+  { key: 'extract', label: '提取' },
+  { key: 'assert', label: '断言' },
   { key: 'settings', label: '设置' },
   { key: 'description', label: '描述' },
 ]
@@ -43,6 +58,9 @@ export default function RequestEditor(props: { tab: RequestTab }) {
     if (key === 'headers' && doc.headers.some((r) => !r.disabled)) return String(doc.headers.filter((r) => !r.disabled).length)
     if (key === 'body' && doc.body && doc.body.mode !== 'none') return doc.body.mode
     if (key === 'auth' && doc.auth && doc.auth.type !== 'inherit') return doc.auth.type
+    if (key === 'script' && doc.preRequest?.trim()) return 'JS'
+    if (key === 'extract' && doc.extract.length > 0) return String(doc.extract.length)
+    if (key === 'assert' && doc.assert.length > 0) return String(doc.assert.length)
     if (key === 'settings' && doc.settings) return '覆盖'
     return null
   }
@@ -113,8 +131,43 @@ export default function RequestEditor(props: { tab: RequestTab }) {
         {panel === 'auth' && (
           <AuthPanel auth={tab.doc.auth} effective={effective} onChange={(auth) => onChange({ auth })} />
         )}
+        {panel === 'script' && (
+          <div className="flex h-[420px] flex-col p-2">
+            <p className="mb-1.5 px-1 text-[11px] text-neutral-400">
+              Pre-request Script：发送前执行（JavaScript 沙箱）。可用{' '}
+              <code className="rounded bg-neutral-100 px-1">pm.*</code> 修改变量、{' '}
+              <code className="rounded bg-neutral-100 px-1">pm.request</code> 读取请求、{' '}
+              <code className="rounded bg-neutral-100 px-1">pm.sendRequest</code> 发子请求、{' '}
+              <code className="rounded bg-neutral-100 px-1">require</code> 加载内置库；输出见响应区“控制台”。
+            </p>
+            {/* LP5-06：祖先链上有未执行的脚本时提示并支持追加 */}
+            {tab.path && (
+              <AncestorScriptHint
+                tabId={tab.id}
+                path={tab.path}
+                current={tab.doc.preRequest ?? ''}
+                onAppend={(merged) => onChange({ preRequest: merged })}
+              />
+            )}
+            <div className="min-h-0 flex-1">
+              <CodeEditor
+                key={tab.id}
+                value={tab.doc.preRequest ?? ''}
+                placeholder="// 例如：pm.environment.set('token', 'abc')"
+                height="100%"
+                onChange={(text) => onChange({ preRequest: text || undefined })}
+              />
+            </div>
+          </div>
+        )}
         {panel === 'settings' && (
           <SettingsPanel settings={tab.doc.settings} onChange={(settings) => onChange({ settings })} />
+        )}
+        {panel === 'extract' && (
+          <ExtractPanel rules={tab.doc.extract} onChange={(rules) => onChange({ extract: rules })} />
+        )}
+        {panel === 'assert' && (
+          <AssertPanel rules={tab.doc.assert} onChange={(rules) => onChange({ assert: rules })} />
         )}
         {panel === 'description' && (
           <div>
@@ -210,6 +263,57 @@ function SettingsPanel(props: {
       <p className="text-[11px] text-neutral-400">
         未覆盖的项继承全局设置；全部为继承时不写 settings 字段。
       </p>
+    </div>
+  )
+}
+
+/** 祖先脚本提示（LP5-06）：集合/文件夹上有未执行的 Pre-request 脚本时显示。 */
+function AncestorScriptHint(props: {
+  tabId: string
+  path: string
+  current: string
+  onAppend: (merged: string) => void
+}) {
+  const root = useWorkspaceStore((s) => s.root)
+  const [scripts, setScripts] = useState<EffectiveScripts | null>(null)
+
+  useEffect(() => {
+    if (!root) return
+    api
+      .getEffectiveScripts(root, props.path)
+      .then(setScripts)
+      .catch(() => setScripts(null))
+  }, [root, props.path])
+
+  const ancestors = scripts?.preRequests ?? []
+  // 追加后（本请求脚本里已包含上级脚本）提示消失：简单判断前缀
+  const allAppended =
+    ancestors.length > 0 &&
+    ancestors.every((a) => props.current.includes(a.source.trim()))
+
+  if (ancestors.length === 0 || allAppended) return null
+
+  const append = () => {
+    const parts = ancestors.map((a) => a.source.trim())
+    const own = props.current.trim()
+    const merged = [...parts, ...(own ? [own] : [])].join('\n\n// ---- 追加自上级脚本 ----\n\n')
+    props.onAppend(merged)
+    void useTabsStore.getState().save(props.tabId)
+  }
+
+  return (
+    <div className="mb-1.5 flex items-center gap-2 rounded bg-amber-50 px-2 py-1 text-[11px] text-amber-700">
+      <span>
+        集合/文件夹上有 {ancestors.length} 段 Pre-request 脚本未执行（v1 只执行请求级脚本）：
+        {ancestors.map((a) => a.name).join('、')}
+      </span>
+      <button
+        className="ml-auto rounded bg-amber-100 px-2 py-0.5 hover:bg-amber-200"
+        title="把上级脚本追加到本请求脚本的开头（按集合→文件夹顺序）"
+        onClick={append}
+      >
+        追加到本请求脚本
+      </button>
     </div>
   )
 }

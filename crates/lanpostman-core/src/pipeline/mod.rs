@@ -39,7 +39,15 @@ pub struct RunInput {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum RunEvent {
-    Progress { received_bytes: u64 },
+    Progress {
+        received_bytes: u64,
+    },
+    /// 控制台条目（LP4-09）：脚本执行期间实时流出。
+    Console {
+        level: String,
+        text: String,
+        at_ms: u64,
+    },
 }
 
 /// 发送的最终形态（不含响应体；响应体在应用壳的运行注册表里）。
@@ -54,6 +62,8 @@ pub struct RunResult {
     pub console: Vec<ConsoleEntry>,
     pub extracts: Vec<ExtractOutcome>,
     pub assertions: Vec<AssertOutcome>,
+    /// 脚本写入的变量（LP4-09 展示用；技术文档 6.2 脚本写不进文件）。
+    pub var_writes: Vec<VarWrite>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,6 +133,16 @@ pub struct AssertOutcome {
     pub message: Option<String>,
 }
 
+/// 脚本写入的变量（LP4-09）。value 为 None 表示脚本删除了该变量。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VarWrite {
+    /// `environment` | `collection` | `global`。
+    pub scope: String,
+    pub key: String,
+    pub value: Option<String>,
+}
+
 /// 管线的完整输出：结果摘要 + 响应体字节（分开存放，技术文档 6.5）。
 #[derive(Debug)]
 pub struct RunOutcome {
@@ -158,7 +178,14 @@ pub async fn run_pipeline(
     let env_vars: BTreeMap<String, String> = match (&input.environment, &input.workspace_root) {
         (Some(name), Some(root)) => match crate::workspace::envs::read_environment(root, name) {
             Ok(doc) => doc.variables,
-            Err(e) => return failed_outcome(format!("读取环境失败：{e}"), &mut console, started),
+            Err(e) => {
+                return failed_outcome(
+                    format!("读取环境失败：{e}"),
+                    &mut console,
+                    started,
+                    Vec::new(),
+                )
+            }
         },
         _ => BTreeMap::new(),
     };
@@ -174,6 +201,8 @@ pub async fn run_pipeline(
     let mut console: Vec<ConsoleEntry> = Vec::new();
     let mut script_issues: Vec<ResolveIssue> = Vec::new();
     let mut script_error: Option<String> = None;
+    // 脚本写入的变量（LP4-09）：函数级声明，构造/发送阶段的失败也要带上
+    let mut var_writes: Vec<VarWrite> = Vec::new();
     if let Some(source) = &input.request.pre_request {
         if !source.trim().is_empty() {
             // 构造脚本可见的合并变量视图
@@ -197,8 +226,24 @@ pub async fn run_pipeline(
             };
             let script_coll = collection_vars.clone();
 
+            // 控制台实时通道（LP4-09）：引擎每产出一条即经事件通道流出；
+            // spawn_blocking 返回后关闭发送端，转发循环排空退出
+            let (console_tx, mut console_rx) =
+                tokio::sync::mpsc::unbounded_channel::<crate::script::engine::ConsoleEntry>();
+            let events_for_console = events.clone();
+            let forwarder = tokio::spawn(async move {
+                while let Some(entry) = console_rx.recv().await {
+                    let _ = events_for_console.send(RunEvent::Console {
+                        level: entry.level,
+                        text: entry.text,
+                        at_ms: entry.at_ms,
+                    });
+                }
+            });
+
             let script_input = crate::script::engine::ScriptInput {
                 source: source.clone(),
+                console_tx: Some(console_tx),
                 environment: script_env,
                 globals: script_globals,
                 collection_variables: script_coll,
@@ -242,12 +287,8 @@ pub async fn run_pipeline(
                         ..Default::default()
                     });
 
-            // 控制台条目流入事件通道
-            for entry in &script_result.console {
-                let _ = events.send(RunEvent::Progress {
-                    received_bytes: entry.at_ms, // 临时：控制台经 console 字段返回
-                });
-            }
+            // 引擎已返回：所有发送端随 Inner 一起销毁，转发任务排空退出
+            let _ = forwarder.await;
             console.extend(script_result.console.iter().map(|c| ConsoleEntry {
                 level: c.level.clone(),
                 text: c.text.clone(),
@@ -260,6 +301,50 @@ pub async fn run_pipeline(
             }
             if script_result.stop == Some(crate::script::engine::StopReason::Cancelled) {
                 script_error = Some("脚本已取消".to_string());
+            }
+
+            // 变量写入清单（LP4-09 展示用；与下面的覆盖层合并一一对应）
+            for (k, v) in &script_result.environment.set {
+                var_writes.push(VarWrite {
+                    scope: "environment".to_string(),
+                    key: k.clone(),
+                    value: Some(v.clone()),
+                });
+            }
+            for k in &script_result.environment.unset {
+                var_writes.push(VarWrite {
+                    scope: "environment".to_string(),
+                    key: k.clone(),
+                    value: None,
+                });
+            }
+            for (k, v) in &script_result.globals.set {
+                var_writes.push(VarWrite {
+                    scope: "global".to_string(),
+                    key: k.clone(),
+                    value: Some(v.clone()),
+                });
+            }
+            for k in &script_result.globals.unset {
+                var_writes.push(VarWrite {
+                    scope: "global".to_string(),
+                    key: k.clone(),
+                    value: None,
+                });
+            }
+            for (k, v) in &script_result.collection.set {
+                var_writes.push(VarWrite {
+                    scope: "collection".to_string(),
+                    key: k.clone(),
+                    value: Some(v.clone()),
+                });
+            }
+            for k in &script_result.collection.unset {
+                var_writes.push(VarWrite {
+                    scope: "collection".to_string(),
+                    key: k.clone(),
+                    value: None,
+                });
             }
 
             // 变量变更并入覆盖层（技术文档 6.2：脚本写不进文件）
@@ -313,6 +398,7 @@ pub async fn run_pipeline(
                         console,
                         extracts: Vec::new(),
                         assertions: Vec::new(),
+                        var_writes,
                     },
                     body: None,
                 };
@@ -425,7 +511,7 @@ pub async fn run_pipeline(
         .and_then(|p| p.parent().map(|d| d.to_path_buf()));
     let built = match build_request(&request, &header_rows, &injection, request_dir.as_deref()) {
         Ok(b) => b,
-        Err(e) => return failed_outcome(format!("{e}"), &mut console, started),
+        Err(e) => return failed_outcome(format!("{e}"), &mut console, started, var_writes.clone()),
     };
     let actual = ActualRequest {
         method: built.method.as_str().to_string(),
@@ -439,7 +525,7 @@ pub async fn run_pipeline(
     let net = EffectiveNetwork::from(&settings.network, request.settings.as_ref());
     let client = match build_client(&net) {
         Ok(c) => c,
-        Err(e) => return failed_outcome(format!("{e}"), &mut console, started),
+        Err(e) => return failed_outcome(format!("{e}"), &mut console, started, var_writes),
     };
     let max_body = settings.network.max_response_bytes;
     let events2 = events.clone();
@@ -461,6 +547,7 @@ pub async fn run_pipeline(
                 console,
                 extracts: Vec::new(),
                 assertions: Vec::new(),
+                var_writes,
             },
             body: None,
         },
@@ -480,6 +567,7 @@ pub async fn run_pipeline(
                     console,
                     extracts: Vec::new(),
                     assertions: Vec::new(),
+                    var_writes,
                 },
                 body: None,
             }
@@ -593,6 +681,7 @@ pub async fn run_pipeline(
                     console,
                     extracts,
                     assertions,
+                    var_writes,
                 },
                 body: Some(body),
             }
@@ -600,11 +689,13 @@ pub async fn run_pipeline(
     }
 }
 
-/// 空响应的失败结果（准备/构造阶段失败）。
+/// 空响应的失败结果（准备/构造阶段失败）。var_writes 由调用方提供：
+/// 脚本阶段之后的失败也应带上脚本已写入的变量。
 fn failed_outcome(
     message: String,
     console: &mut Vec<ConsoleEntry>,
     started: Instant,
+    var_writes: Vec<VarWrite>,
 ) -> RunOutcome {
     console.push(ConsoleEntry {
         level: "error".to_string(),
@@ -627,6 +718,7 @@ fn failed_outcome(
             console: std::mem::take(console),
             extracts: Vec::new(),
             assertions: Vec::new(),
+            var_writes,
         },
         body: None,
     }
@@ -757,6 +849,86 @@ mod tests {
         assert_eq!(resp.body_bytes, 9);
         assert!(resp.headers.iter().any(|(k, v)| k == "x-id" && v == "42"));
         assert_eq!(out.body.as_deref(), Some(b"{\"id\":42}".as_slice()));
+    }
+
+    // ---------- LP4-09：控制台实时事件 + 变量写入清单 ----------
+
+    #[tokio::test]
+    async fn script_console_streams_and_var_writes_collected() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("{}"))
+            .mount(&server)
+            .await;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("environments")).unwrap();
+        fs::write(
+            root.join("environments/dev.yaml"),
+            "type: environment\nversion: 1\nvariables:\n  gone: old\n",
+        )
+        .unwrap();
+
+        let input = RunInput {
+            request: RequestDoc {
+                method: "GET".into(),
+                url: format!("{}/x", server.uri()),
+                pre_request: Some(
+                    "console.log('hello'); console.error('oops'); \
+                     pm.environment.set('token', 't1'); pm.environment.unset('gone'); \
+                     pm.globals.set('g', 'g1');"
+                        .into(),
+                ),
+                ..Default::default()
+            },
+            request_path: None,
+            environment: Some("dev".into()),
+            workspace_root: Some(root.to_path_buf()),
+        };
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let outcome = run_pipeline(
+            input,
+            settings(),
+            empty_map(),
+            OverlayStore::default(),
+            CancellationToken::new(),
+            tx,
+        )
+        .await;
+        let mut console_events: Vec<(String, String)> = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            if let RunEvent::Console { level, text, .. } = ev {
+                console_events.push((level, text));
+            }
+        }
+
+        assert!(
+            matches!(outcome.result.outcome, Outcome::Ok),
+            "{:?}",
+            outcome.result.error
+        );
+        // 事件通道里有实时控制台条目（LP4-09 验收：控制台输出实时到达）
+        assert!(
+            console_events.contains(&("log".into(), "hello".to_string())),
+            "{:?}",
+            console_events
+        );
+        assert!(console_events.contains(&("error".into(), "oops".to_string())));
+        // 最终结果的控制台字段也是全量
+        assert_eq!(outcome.result.console.len(), 2);
+        // 变量写入清单：set 与 unset 都在（value 为 None 表示删除）
+        let vw = &outcome.result.var_writes;
+        assert!(vw.iter().any(|w| w.scope == "environment"
+            && w.key == "token"
+            && w.value.as_deref() == Some("t1")));
+        assert!(vw
+            .iter()
+            .any(|w| w.scope == "environment" && w.key == "gone" && w.value.is_none()));
+        assert!(vw
+            .iter()
+            .any(|w| w.scope == "global" && w.key == "g" && w.value.as_deref() == Some("g1")));
     }
 
     #[tokio::test]

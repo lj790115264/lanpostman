@@ -31,6 +31,17 @@ export default function EnvManager(props: { onClose: () => void }) {
 
   const envs: EnvironmentRef[] = snapshot?.environments ?? []
 
+  // LP5-02：导出为 Postman 环境格式（保存为 .json，可被 Postman 导入）
+  const exportSelected = async (name: string) => {
+    const { save } = await import('@tauri-apps/plugin-dialog')
+    const path = await save({ title: '导出 Postman 环境', defaultPath: `${name}.json` })
+    if (!path) return
+    const envPath = snapshot?.environments.find((e) => e.name === name)?.path
+    if (!envPath) return
+    const json = await api.exportPostmanEnvironment(envPath)
+    await api.saveTextFile(path, json)
+  }
+
   const load = async (name: string) => {
     setError(null)
     const ref = envs.find((e) => e.name === name)
@@ -137,6 +148,14 @@ export default function EnvManager(props: { onClose: () => void }) {
               </button>
               <button className="rounded px-2 py-1 hover:bg-neutral-100" onClick={() => setPrompt({ kind: 'copy', from: selected })}>
                 复制
+              </button>
+              {/* LP5-02：导出为 Postman 环境格式 */}
+              <button
+                className="rounded px-2 py-1 hover:bg-neutral-100"
+                title="导出为 Postman 环境格式（保存为 .json）"
+                onClick={() => void exportSelected(selected)}
+              >
+                导出
               </button>
               <button className="rounded px-2 py-1 text-red-600 hover:bg-red-50" onClick={() => setPrompt({ kind: 'delete', from: selected })}>
                 删除

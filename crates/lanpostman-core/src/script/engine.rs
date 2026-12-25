@@ -39,6 +39,9 @@ pub struct ScriptInput {
     pub timeout_ms: u32,
     /// 内存上限（MiB）；0 表示不限。
     pub memory_mb: u32,
+    /// 控制台实时通道（LP4-09）：每产出一条控制台条目立即转发，
+    /// 让界面在脚本执行期间就能看到输出（技术文档 7.3 `run://event`）。
+    pub console_tx: Option<tokio::sync::mpsc::UnboundedSender<ConsoleEntry>>,
     pub cancel: CancellationToken,
 }
 
@@ -166,6 +169,7 @@ struct Inner {
     request: RequestSnapshot,
     send_records: Vec<SendRecord>,
     console: Vec<ConsoleEntry>,
+    console_tx: Option<tokio::sync::mpsc::UnboundedSender<ConsoleEntry>>,
     started: Instant,
 }
 
@@ -237,11 +241,17 @@ impl Inner {
     }
 
     fn log(&mut self, level: &str, text: String) {
-        self.console.push(ConsoleEntry {
+        let entry = ConsoleEntry {
             level: level.to_string(),
             text,
             at_ms: self.started.elapsed().as_millis() as u64,
-        });
+        };
+        // 实时转发（LP4-09）：unbounded send 不需要运行时；发送失败
+        // 只说明接收端已关闭，条目仍保留在输出里
+        if let Some(tx) = &self.console_tx {
+            let _ = tx.send(entry.clone());
+        }
+        self.console.push(entry);
     }
 }
 
@@ -258,6 +268,7 @@ async fn run_async(input: ScriptInput) -> ScriptOutput {
         request: input.request.clone(),
         send_records: Vec::new(),
         console: Vec::new(),
+        console_tx: input.console_tx.clone(),
         started,
     }));
 
@@ -849,14 +860,25 @@ fn mount_send<'js>(
                                 ms: started.elapsed().as_millis() as u64,
                                 error: None,
                             };
-                            inner.lock().expect("store").send_records.push(record);
+                            let mut guard = inner.lock().expect("store");
+                            // 记入脚本控制台（技术文档 6.6：URL、状态码、耗时）
+                            guard.log(
+                                "info",
+                                format!(
+                                    "sendRequest {} → {}（{} ms，{} B）",
+                                    url, record.status, record.ms, record.body_bytes
+                                ),
+                            );
+                            guard.send_records.push(record);
                             Ok::<_, rquickjs::Error>(
                                 serde_json::json!({ "code": status, "body": body }).to_string(),
                             )
                         }
                         Err(e) => {
-                            inner.lock().expect("store").send_records.push(SendRecord {
-                                url: url.clone(),
+                            let mut guard = inner.lock().expect("store");
+                            guard.log("error", format!("sendRequest {} → 失败（{}）", url, e));
+                            guard.send_records.push(SendRecord {
+                                url,
                                 status: 0,
                                 body_bytes: 0,
                                 ms: started.elapsed().as_millis() as u64,
@@ -1414,6 +1436,70 @@ mod tests {
             Some("1")
         );
         assert!(out.send_records.iter().any(|r| r.error.is_some()));
+    }
+
+    // ---------- LP4-09：控制台实时转发与 sendRequest 记入控制台 ----------
+
+    #[test]
+    fn console_entries_forward_live() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut inp = input("console.log('a'); console.warn('b')");
+        inp.console_tx = Some(tx);
+        let out = run(inp);
+
+        // 输出里收集完整，通道里也收到了同样条目（run 返回后发送端已全部销毁）
+        assert_eq!(out.console.len(), 2);
+        let mut got = Vec::new();
+        while let Ok(entry) = rx.try_recv() {
+            got.push(entry);
+        }
+        assert_eq!(got.len(), 2, "实时通道应收到的条目数");
+        assert_eq!(got[0].text, "a");
+        assert_eq!(got[0].level, "log");
+        assert_eq!(got[1].level, "warn");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn send_request_logged_to_console() {
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("hi"))
+            .mount(&server)
+            .await;
+
+        let source = format!(
+            r#"
+            pm.sendRequest("{}/ok", (err) => {{ if (err) pm.globals.set("e", "1"); }});
+            pm.sendRequest("http://127.0.0.1:1/nope", (err) => {{ if (err) pm.globals.set("e", err.message); }});
+        "#,
+            server.uri()
+        );
+        let out = tokio::task::spawn_blocking(move || run(input(&source)))
+            .await
+            .expect("spawn_blocking");
+
+        assert!(out.error.is_none(), "{:?}", out.error);
+        let infos: Vec<_> = out
+            .console
+            .iter()
+            .filter(|e| e.text.starts_with("sendRequest") && e.level == "info")
+            .collect();
+        let errs: Vec<_> = out
+            .console
+            .iter()
+            .filter(|e| e.text.starts_with("sendRequest") && e.level == "error")
+            .collect();
+        assert_eq!(
+            infos.len(),
+            1,
+            "成功的 sendRequest 记一条 info：{:?}",
+            out.console
+        );
+        assert!(infos[0].text.contains("200"));
+        assert_eq!(errs.len(), 1, "失败的 sendRequest 记一条 error");
     }
 
     // ---------- LP4-05：内置库 ----------

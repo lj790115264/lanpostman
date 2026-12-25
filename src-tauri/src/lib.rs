@@ -54,6 +54,14 @@ pub fn run() {
             commands::history::delete_history,
             commands::history::clear_history,
             commands::import::parse_curl,
+            commands::import::import_preview,
+            commands::import::import_commit,
+            commands::import::import_postman_environment,
+            commands::import::export_postman_environment,
+            commands::import::export_curl,
+            commands::import::analyze_script,
+            commands::import::get_effective_scripts,
+            commands::import::save_text_file,
         ])
         .setup(|app| {
             // 历史保留策略清理（技术文档 6.11：下次启动时执行）
