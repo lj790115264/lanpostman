@@ -1,0 +1,8 @@
+type: collection
+version: 1
+description: "演示集合：打开后直接发送，体验变量解析与响应查看。"
+variables:
+  env: demo
+order:
+  - "GET 请求"
+  - "POST 请求"

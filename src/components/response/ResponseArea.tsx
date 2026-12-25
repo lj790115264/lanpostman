@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import * as api from '../../api/commands'
 import { useRunStore, type RunState } from '../../stores/run'
 import { useWorkspaceStore } from '../../stores/workspace'
@@ -422,7 +422,7 @@ function BodyView(props: { run: RunState }) {
   const [pretty, setPretty] = useState(true)
   const resp = run.result?.response
 
-  // 大响应体降级（LP2-22，技术文档 8.5）：超过 2 MiB 只提供 Raw 视图
+  // 大响应体（LP6-01，技术文档 8.6）：超过 2 MiB 用窗格渲染，可滚动可搜索
   const tooBig = (run.body?.length ?? 0) > 2 * 1024 * 1024
 
   const text = run.bodyText ?? ''
@@ -476,9 +476,86 @@ function BodyView(props: { run: RunState }) {
           复制
         </button>
       </div>
-      <pre className="whitespace-pre-wrap break-all p-3 pt-8 font-mono text-xs">
-        {prettyText !== null && pretty ? prettyText : text}
-      </pre>
+      {tooBig ? (
+        <LargeBodyView text={text} />
+      ) : (
+        <pre className="whitespace-pre-wrap break-all p-3 pt-8 font-mono text-xs">
+          {prettyText !== null && pretty ? prettyText : text}
+        </pre>
+      )}
+    </div>
+  )
+}
+
+/** 大响应体窗格渲染（LP6-01）：content-visibility 跳过屏外渲染，搜索可跳转。 */
+function LargeBodyView(props: { text: string }) {
+  const { text } = props
+  const [query, setQuery] = useState('')
+  const [hitIndex, setHitIndex] = useState(-1)
+  const containerRef = useRef<HTMLDivElement>(null)
+
+  // 每块 500 行，浏览器对屏外块跳过渲染（content-visibility: auto）
+  const chunks = useMemo(() => {
+    const lines = text.split('\n')
+    const out: [number, string][] = []
+    for (let i = 0; i < lines.length; i += 500) {
+      out.push([i, lines.slice(i, i + 500).join('\n')])
+    }
+    return out
+  }, [text])
+
+  const search = () => {
+    if (!query) {
+      setHitIndex(-1)
+      return
+    }
+    const lines = text.split('\n')
+    const idx = lines.findIndex((l) => l.includes(query))
+    setHitIndex(idx)
+    if (idx >= 0) {
+      const chunkEl = containerRef.current?.querySelector(`[data-line="${idx}"]`)
+      chunkEl?.scrollIntoView({ block: 'start' })
+    }
+  }
+
+  return (
+    <div>
+      <div className="sticky top-0 z-10 flex items-center gap-2 border-b border-neutral-100 bg-white px-2 py-1">
+        <span className="text-[11px] text-neutral-400">{formatSize(text.length)}（窗格渲染）</span>
+        <input
+          className="w-56 rounded border border-neutral-300 px-2 py-0.5 font-mono text-[11px] outline-none focus:border-blue-500"
+          placeholder="在响应中搜索…"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') search()
+          }}
+        />
+        <button
+          className="rounded px-1.5 py-0.5 text-[11px] text-blue-600 hover:bg-blue-50"
+          onClick={search}
+        >
+          搜索
+        </button>
+        {hitIndex >= 0 && (
+          <span className="text-[11px] text-green-600">第 {hitIndex + 1} 行命中</span>
+        )}
+        {query && hitIndex < 0 && (
+          <span className="text-[11px] text-neutral-400">未找到</span>
+        )}
+      </div>
+      <div ref={containerRef} className="p-3 font-mono text-xs">
+        {chunks.map(([startLine, content]) => (
+          <pre
+            key={startLine}
+            data-line={startLine}
+            className={`whitespace-pre-wrap break-all ${hitIndex >= 0 && startLine <= hitIndex && hitIndex < startLine + 500 ? 'bg-yellow-50' : ''}`}
+            style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 500px' }}
+          >
+            {content}
+          </pre>
+        ))}
+      </div>
     </div>
   )
 }

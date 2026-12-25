@@ -1,0 +1,5 @@
+type: environment
+version: 1
+variables:
+  baseUrl: https://httpbin.org
+  name: 开发者

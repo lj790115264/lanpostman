@@ -1,0 +1,17 @@
+type: request
+version: 1
+method: POST
+url: "{{baseUrl}}/post"
+headers:
+  - key: Content-Type
+    value: application/json
+body:
+  mode: raw
+  raw:
+    language: json
+    text: '{"hello": "{{name}}"}'
+extract:
+  - jsonPath: $.url
+    variable: echoedUrl
+    scope: environment
+description: "POST 示例：发送 JSON 并用提取规则把回显 URL 存入环境变量。"

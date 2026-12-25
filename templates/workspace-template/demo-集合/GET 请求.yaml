@@ -1,0 +1,12 @@
+type: request
+version: 1
+method: GET
+url: "{{baseUrl}}/get"
+query:
+  - key: from
+    value: lanpostman
+assert:
+  - target: status
+    op: eq
+    value: "200"
+description: "GET 示例：httpbin.org 回显请求参数。断言状态码 200。"
